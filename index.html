@@ -1,0 +1,700 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>IRスペクトル 簡易解析 — Version 1.3.0</title>
+<style>
+:root{ --o:#e8770a; --obg:#fff3e3; --ink:#111; --line:#b5b5b5; }
+*{box-sizing:border-box}
+html,body{margin:0;background:#fff;color:var(--ink);
+ font-family:"Meiryo","Yu Gothic UI","Noto Sans JP",sans-serif;font-size:13px}
+header{display:flex;align-items:center;gap:10px;padding:6px 14px;border-bottom:2px solid var(--ink)}
+header h1{font-size:15px;margin:0}
+#ver{font-size:12px;color:#666}
+#fileinfo{color:#666;font-size:12px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#layout{display:flex;gap:14px;padding:10px 14px;align-items:flex-start}
+/* フローチャート */
+#flow{width:212px;flex:none;border:1px solid var(--line);border-radius:10px;padding:10px;position:sticky;top:6px}
+#flow h2{font-size:13px;margin:0 0 8px}
+.node{border:1.5px solid var(--line);border-radius:8px;padding:6px 8px;color:#999;font-size:12.5px;user-select:none}
+.node .st{display:inline-block;width:1.2em}
+.node.done{border-color:var(--ink);color:var(--ink)}
+.node.cur{border-color:var(--o);background:var(--obg);color:var(--o);font-weight:700}
+.arrow{text-align:center;color:#aaa;padding:2px 0}
+#btnNext{margin-top:10px;width:100%;height:4.4em;font-weight:700;font-size:14px;
+ border:3px solid #c96406;color:#c96406;background:#fff;box-shadow:0 2px 8px rgba(201,100,6,.30)}
+#btnBack{margin-top:6px;width:100%;height:2.2em}
+/* 本体 */
+#main{flex:1;min-width:0}
+#stepPanel{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin-bottom:8px}
+#stepPanel h3{margin:0 0 4px;font-size:14px;color:var(--o)}
+#stepPanel p{margin:2px 0 6px}
+#plotwrap{position:relative;border:1px solid var(--line);border-radius:6px;background:#fff}
+canvas{display:block;width:100%;cursor:crosshair}
+#readout{position:absolute;top:1px;right:8px;background:rgba(255,255,255,.92);border:1px solid #ccc;border-radius:5px;
+ padding:3px 8px;font-size:12px;pointer-events:none;font-variant-numeric:tabular-nums;white-space:pre}
+#zoomhint{position:absolute;top:2px;left:56px;font-size:11px;color:#888;pointer-events:none;user-select:none}
+button,input[type=file]{background:#fff;border:1px solid #888;border-radius:5px;padding:5px 10px;font-size:12.5px;cursor:pointer;font-family:inherit;color:var(--ink)}
+button:hover{border-color:var(--o);color:var(--o)}
+button.act{background:var(--o);border-color:var(--o);color:#fff;font-weight:700}
+button.on{background:var(--o);border-color:var(--o);color:#fff}
+input[type=range]{accent-color:var(--o);width:160px}
+.ctlrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:5px 0}
+.catlabel{font-weight:700;margin:6px 0 2px;color:#333}
+table{border-collapse:collapse;width:100%;font-size:12px;font-variant-numeric:tabular-nums}
+th,td{padding:3px 7px;border-bottom:1px solid #ddd;text-align:right}
+th{color:#555}
+td.l,th.l{text-align:left}
+tr.hl td{background:var(--obg)}
+#notes{width:100%;min-height:70px;border:1px solid #888;border-radius:5px;padding:6px;font-family:inherit}
+#status{color:#666;font-size:11.5px;padding:6px 2px}
+#selDetail{margin-top:6px}
+</style>
+</head>
+<body>
+<header><h1>IRスペクトル 簡易解析</h1><span id="ver">Version 1.3.0</span><span id="fileinfo">M1: データファイル(.jws / .txt)を読み込んでください</span></header>
+<div id="layout">
+<nav id="flow">
+ <h2>解析の流れ</h2>
+ <div id="flowNodes"></div>
+ <button id="btnNext">次へ →</button>
+ <button id="btnBack">← 戻る</button>
+</nav>
+<div id="main">
+ <div id="stepPanel"></div>
+ <div id="plotwrap"><canvas id="cv"></canvas><div id="readout">——</div><div id="zoomhint">ホイール操作： スペクトルの横軸拡大/縮小</div></div>
+ <div id="belowPanel"></div>
+ <div id="pkwrap" style="margin-top:8px;display:none">
+  <h3 style="margin:0 0 4px;font-size:13px">検出された吸収</h3>
+  <table id="pkTable"><thead><tr><th>#</th><th>波数(cm⁻¹)</th><th>透過率%T</th><th>強度（ΔAbs）</th><th>半値幅(cm⁻¹)</th></tr></thead><tbody></tbody></table>
+ </div>
+ <div id="status">未読込</div>
+</div>
+</div>
+<script>
+"use strict";
+/* ===== 特性吸収帯ライブラリ(構造単位) =====
+   b.a=振動様式名 lo/hi=波数域 s=強度 w=形状 */
+const STRUCT_LIB=[
+ {cat:'特定官能基',items:[
+  {name:'水酸基 -OH',bands:[
+    {a:'O-H 伸縮(アルコール・フェノール)',lo:3200,hi:3650,s:'Strong',w:'Wide'},
+    {a:'O-H 伸縮(カルボン酸)',lo:2500,hi:3300,s:'Medium',w:'Wide'}]},
+  {name:'カルボキシ基 -COOH',bands:[
+    {a:'C=O 伸縮',lo:1685,hi:1725,s:'Strong',w:'Narrow'},
+    {a:'O-H 伸縮',lo:2500,hi:3300,s:'Medium',w:'Wide'},
+    {a:'C-O 伸縮',lo:1210,hi:1320,s:'Medium',w:'Narrow'},
+    {a:'O-H 面内変角',lo:900,hi:950,s:'Medium',w:'Wide'}]},
+  {name:'アミノ基 -NH2',bands:[
+    {a:'N-H 伸縮(対称・非対称)',lo:3300,hi:3500,s:'Medium',w:'Narrow'},
+    {a:'N-H ハサミ変角',lo:1590,hi:1650,s:'Medium',w:'Narrow'}]},
+  {name:'カルボニル C=O',bands:[
+    {a:'C=O 伸縮(飽和ケトン)',lo:1700,hi:1725,s:'Strong',w:'Narrow'},
+    {a:'C=O 伸縮(共役・芳香環ケトン)',lo:1650,hi:1690,s:'Strong',w:'Narrow'},
+    {a:'C-H 伸縮(アルデヒド)',lo:2690,hi:2830,s:'Medium',w:'Narrow'}]},
+  {name:'アミド -CONH-',bands:[
+    {a:'N-H 伸縮(amid A)',lo:3300,hi:3500,s:'Medium',w:'Narrow'},
+    {a:'C=O 伸縮(amid I)',lo:1630,hi:1690,s:'Strong',w:'Narrow'},
+    {a:'N-H 変角(amid II)',lo:1500,hi:1600,s:'Medium',w:'Narrow'},
+    {a:'C-N 伸縮(amid III)',lo:1200,hi:1300,s:'Weak',w:'Narrow'}]},
+  {name:'エステル -COO-',bands:[
+    {a:'C=O 伸縮',lo:1730,hi:1750,s:'Strong',w:'Narrow'},
+    {a:'C-O 伸縮',lo:1000,hi:1300,s:'Strong',w:'Narrow'}]}]},
+ {cat:'芳香族',items:[
+  {name:'ベンゼン環 C-C骨格',bands:[
+    {a:'C=C 骨格伸縮',lo:1450,hi:1600,s:'Medium',w:'Narrow'},
+    {a:'オーバートーン',lo:1660,hi:2000,s:'Weak',w:'Wide'}]},
+  {name:'芳香族 C-H',bands:[
+    {a:'C-H 伸縮',lo:3010,hi:3100,s:'Medium',w:'Narrow'},
+    {a:'C-H 面外変角(環置換)',lo:667,hi:900,s:'Strong',w:'Narrow'}]},
+  {name:'一置換体',bands:[
+    {a:'C-H 面外変角',lo:690,hi:710,s:'Strong',w:'Narrow'},
+    {a:'C-H 面外変角',lo:730,hi:770,s:'Strong',w:'Narrow'}]},
+  {name:'1,2-二置換体',bands:[
+    {a:'C-H 面外変角',lo:735,hi:770,s:'Strong',w:'Narrow'}]},
+  {name:'1,3-二置換体',bands:[
+    {a:'C-H 面外変角',lo:690,hi:710,s:'Strong',w:'Narrow'},
+    {a:'C-H 面外変角',lo:750,hi:810,s:'Medium',w:'Narrow'},
+    {a:'C-H 面外変角',lo:860,hi:900,s:'Medium',w:'Narrow'}]},
+  {name:'1,4-二置換体',bands:[
+    {a:'C-H 面外変角',lo:800,hi:860,s:'Strong',w:'Narrow'}]}]},
+ {cat:'アルキル',items:[
+  {name:'メチル -CH3',bands:[
+    {a:'C-H 伸縮(非対称・対称)',lo:2850,hi:2962,s:'Strong',w:'Narrow'},
+    {a:'C-H ハサミ変角',lo:1440,hi:1465,s:'Medium',w:'Narrow'},
+    {a:'C-H 対称変角',lo:1365,hi:1385,s:'Medium',w:'Narrow'}]},
+  {name:'メチレン -CH2-',bands:[
+    {a:'C-H 伸縮(非対称・対称)',lo:2850,hi:2930,s:'Strong',w:'Narrow'},
+    {a:'C-H ハサミ変角',lo:1460,hi:1475,s:'Medium',w:'Narrow'}]},
+  {name:'C-C 骨格(アルキル)',bands:[
+    {a:'C-C 骨格振動',lo:800,hi:1200,s:'Weak',w:'Wide'}]}]},
+ {cat:'ハロゲン',items:[
+  {name:'C-F',bands:[
+    {a:'C-F 伸縮',lo:1000,hi:1400,s:'Strong',w:'Narrow'},
+    {a:'CF3 伸縮',lo:1100,hi:1270,s:'Strong',w:'Narrow'}]},
+  {name:'C-Cl',bands:[{a:'C-Cl 伸縮',lo:600,hi:800,s:'Medium',w:'Narrow'}]},
+  {name:'C-Br',bands:[{a:'C-Br 伸縮',lo:500,hi:600,s:'Medium',w:'Narrow'}]}]},
+];
+/* 字母A,B,…(選択順) */
+const bandTag=n=>{let s='';n--;for(;n>=0;n=Math.floor(n/26)-1)s=String.fromCharCode(65+n%26)+s;return s;};
+/* ===== オーバーレイ色(選択した順に周回、Webセーフ指定順、8色超は黒に戻る) ===== */
+const CAT_COLORS=['#000000','#663300','#FF0000','#FF9900','#FFFF00','#00FF00','#0000FF','#000066'];
+const catColor=i=>CAT_COLORS[i%CAT_COLORS.length];
+/* 黄色系の帯は地が薄いため、字母・振動様式の文字だけ濃いWebセーフ派生色にして視認性を確保 */
+const CAT_TEXT=['#000000','#663300','#CC0000','#CC6600','#997000','#006600','#0000FF','#000066'];
+const catText=i=>CAT_TEXT[i%CAT_TEXT.length];
+/* ===== 状態 ===== */
+const S={fileName:'',orig:null,view:null,sensLvl:9,peakThr:0.03,peaks:[],auto:[],manual:[],selStructs:[],cur:1,maxReached:1,selPk:null,notes:''};
+const $=id=>document.getElementById(id);
+const sensToThr=lv=>Math.max(0.01,+(0.30-0.03*lv).toFixed(2));
+const baseName=f=>String(f||'').replace(/\.\w+$/,'');
+/* 強度判定(同一スペクトル内の目安): ΔAbs=ピーク吸光度−ベースライン相当 */
+const strength=dA=>dA==null?'—':dA>=0.5?'Strong':dA>=0.1?'Medium':'Weak';
+
+/* ===== OLE(MS-CFB)/JWS/テキスト解析 ===== */
+function parseOLE(buf){
+ const dv=new DataView(buf),u8=new Uint8Array(buf);
+ const sig=[0xd0,0xcf,0x11,0xe0,0xa1,0xb1,0x1a,0xe1];
+ for(let i=0;i<8;i++)if(u8[i]!==sig[i])throw new Error('OLE形式ではありません');
+ const sse=1<<dv.getUint16(30,true),mss=1<<dv.getUint16(32,true);
+ const dirStart=dv.getUint32(48,true),cutoff=dv.getUint32(56,true),miniFatStart=dv.getUint32(60,true);
+ const sect=n=>u8.subarray(512+n*sse,512+(n+1)*sse);
+ const difat=[];
+ for(let i=0;i<109;i++){const x=dv.getUint32(76+i*4,true);if(x<0xFFFFFFFE)difat.push(x);}
+ let p=dv.getUint32(68,true),nd=dv.getUint32(72,true);
+ while(nd-->0&&p<0xFFFFFFFE){for(let i=0;i<sse/4-1;i++){const x=dv.getUint32(512+p*sse+i*4,true);if(x<0xFFFFFFFE)difat.push(x);}p=dv.getUint32(512+p*sse+sse-4,true);}
+ const fat=[];for(const s of difat){const off=512+s*sse;for(let i=0;i<sse;i+=4)fat.push(dv.getUint32(off+i,true));}
+ const chain=st=>{const o=[];let c=st;const seen=new Set();
+  while(c<0xFFFFFF00&&c<fat.length&&!seen.has(c)&&o.length<200000){seen.add(c);o.push(c);c=fat[c];}return o;};
+ const dp=chain(dirStart).map(sect);
+ const dir=new Uint8Array(dp.reduce((a,b)=>a+b.length,0));{let o=0;for(const q of dp){dir.set(q,o);o+=q.length;}}
+ const dvD=new DataView(dir.buffer);
+ const rootStart=dvD.getUint32(116,true),rootSize=dvD.getUint32(120,true);
+ let mini=new Uint8Array(0);
+ if(rootSize>0){const parts=chain(rootStart).map(sect);
+  mini=new Uint8Array(parts.reduce((a,b)=>a+b.length,0));let o=0;for(const q of parts){mini.set(q,o);o+=q.length;}mini=mini.subarray(0,rootSize);}
+ const mfat=[];if(miniFatStart<0xFFFFFF00)for(const s of chain(miniFatStart)){const off=512+s*sse;for(let i=0;i<sse;i+=4)mfat.push(dv.getUint32(off+i,true));}
+ const mchain=st=>{const o=[];let c=st;const seen=new Set();
+  while(c<0xFFFFFF00&&c<mfat.length&&!seen.has(c)&&o.length<200000){seen.add(c);o.push(c);c=mfat[c];}return o;};
+ const streams={};
+ for(let i=0;i<dir.length/128;i++){
+  const o=i*128,nl=dvD.getUint16(o+64,true);
+  if(nl<3)continue;
+  let name='';for(let k=0;k<nl-2;k+=2)name+=String.fromCharCode(dir[o+k]);
+  const start=dvD.getUint32(o+116,true),size=dvD.getUint32(o+120,true);
+  if(!size||streams[name])continue;
+  let b;
+  if(size<cutoff){const parts=mchain(start).map(c=>mini.subarray(c*mss,(c+1)*mss));
+   b=new Uint8Array(size);let off=0;
+   for(const q of parts){b.set(q.subarray(0,Math.min(q.length,size-off)),off);off+=q.length;if(off>=size)break;}}
+  else{b=new Uint8Array(size);let off=0;
+   for(const c of chain(start)){b.set(sect(c).subarray(0,Math.min(sse,size-off)),off);off+=sse;}}
+  streams[name]=b;
+ }
+ return streams;
+}
+function utf16Strings(b,minLen){const out=[];let cur='';
+ for(let i=0;i+1<b.length;i+=2){const c=b[i]|(b[i+1]<<8);
+  if(c>=0x20&&c!==0x7f)cur+=String.fromCharCode(c);
+  else{if(cur.length>=minLen)out.push(cur);cur='';}}
+ if(cur.length>=minLen)out.push(cur);return out;}
+function oleDateToJST(n){ // OLE自動化日付→JST文字列
+ const d=new Date(Math.round((n-25569)*86400)*1000);
+ const p=(x,w=2)=>String(x).padStart(w,'0');
+ return `${d.getUTCFullYear()}-${p(d.getUTCMonth()+1)}-${p(d.getUTCDate())} ${p(d.getUTCHours()+9)}:${p(d.getUTCMinutes())}`;
+}
+function parseJWS(buf){
+ const st=parseOLE(buf);
+ if(!st['Y-Data'])throw new Error('Y-Dataストリームがありません(他形式のJWSの可能性)');
+ const yb=st['Y-Data'],dvY=new DataView(yb.buffer,yb.byteOffset,yb.byteLength);
+ let x=null,meta={};
+ const di=st['DataInfo'];
+ if(di&&di.length>=48){ // 正規レイアウト: off20=n, 24=xFirst, 32=xLast, 40=dx
+  const dv=new DataView(di.buffer,di.byteOffset,di.byteLength);
+  const n=dv.getUint32(20,true),x0=dv.getFloat64(24,true),x1=dv.getFloat64(32,true),dx=dv.getFloat64(40,true);
+  if(n>0&&x0>0&&x1>x0&&dx>0&&Math.abs((x1-x0)-(n-1)*dx)<dx)x={n,x0,dx};
+  else{ // 崩れたファイルの保険: double配列から(初値,終値,dx)の三重探索
+   const ds=[];for(let o=0;o+8<=di.length;o+=4)ds.push(dv.getFloat64(o,true));
+   const nY=yb.byteLength/4;let best=null;
+   for(const a of ds)for(const b of ds)for(const d of ds){
+    if(!(a>0&&b>a&&d>0&&d<100&&b<20000))continue;
+    if((b-a)/d+1>nY-2&&(b-a)/d+1<nY+2){const e=Math.abs((b-a)-(nY-1)*d);if(!best||e<best.e)best={e,x0:a,x1:b,dx:d};}}
+   if(best&&best.e<best.dx*2)x={n:nY,x0:best.x0,dx:best.dx};}
+ }
+ const nY=yb.byteLength/4,y=new Float64Array(nY);
+ if(x&&x.n*4===yb.byteLength){for(let i=0;i<nY;i++)y[i]=dvY.getFloat32(i*4,true);}
+ else if(x&&x.n*8===yb.byteLength){for(let i=0;i<nY;i++)y[i]=dvY.getFloat64(i*4,true);}
+ else{for(let i=0;i<nY;i++)y[i]=dvY.getFloat32(i*4,true);x={n:nY,x0:0,dx:1};}
+ if(st['ModuleInfo']){const s=utf16Strings(st['ModuleInfo'],4).filter(v=>/[A-Za-z/]/.test(v));
+  meta.instrument=s[0]||'';}
+ if(st['SampleInfo']&&st['SampleInfo'].byteLength>=10){
+  const dv=new DataView(st['SampleInfo'].buffer,st['SampleInfo'].byteOffset,st['SampleInfo'].byteLength);
+  const t=dv.getFloat64(st['SampleInfo'].byteLength-8,true);
+  if(t>36526&&t<60000)meta.measDate=oleDateToJST(t); // 36526=2000-01-01
+ }
+ let lo=Infinity,hi=-Infinity;for(const v of y){if(v<lo)lo=v;if(v>hi)hi=v;}
+ if(!(lo>-1&&hi<=120))alert('Y値が透過率(%T)に見えません。JASCOソフトウェアで%Tとして書き出してから読み込んでください。');
+ const xi=new Float64Array(x.n);for(let i=0;i<x.n;i++)xi[i]=x.x0+x.dx*i;
+ return{x:xi,y,meta};
+}
+function parseText(text){
+ const rows=[];
+ for(const l of text.split(/\r?\n/)){
+  if(!l.trim())continue;
+  const nums=l.split(/[\t,;\s]+/).filter(s=>s.length).map(parseFloat);
+  if(nums.length>=2&&nums[0]===nums[0]&&nums[1]===nums[1])rows.push([nums[0],nums[1]]);
+ }
+ if(rows.length<10)throw new Error('数値データを読み取れません');
+ rows.sort((a,b)=>b[0]-a[0]);
+ return{x:Float64Array.from(rows.map(r=>r[0])),y:Float64Array.from(rows.map(r=>r[1])),meta:{}};
+}
+/* ===== ピーク検出+半値幅(元データのまま) ===== */
+function toA(T){const a=new Float64Array(T.length);for(let i=0;i<T.length;i++)a[i]=-Math.log10(Math.max(T[i],1e-4)/100);return a;}
+function fwhm(A,x,i,lmin,rmin){
+ const halfL=(A[i]+lmin)/2,halfR=(A[i]+rmin)/2;
+ let xl=null,xr=null;
+ for(let j=i-1;j>=0;j--){if(A[j]<=halfL){xl=x[i]+(x[j]-x[i])*(A[i]-halfL)/(A[i]-A[j]);break;}}
+ for(let j=i+1;j<A.length;j++){if(A[j]<=halfR){xr=x[i]+(x[j]-x[i])*(A[i]-halfR)/(A[i]-A[j]);break;}}
+ return(xl!=null&&xr!=null)?Math.abs(xr-xl):null;
+}
+function detectPeaks(){
+ const T=S.orig.y,x=S.orig.x,n=T.length,A=toA(T);
+ const peaks=[];
+ for(let i=1;i<n-1;i++){
+  if(!(A[i]>=A[i-1]&&A[i]>A[i+1]&&A[i]>0))continue;
+  let lmin=A[i],rmin=A[i]; // 左右へより高い峰が出るまで下がり幅(有意差=prominence)
+  for(let j=i-1;j>=0;j--){if(A[j]>A[i])break;if(A[j]<lmin)lmin=A[j];}
+  for(let j=i+1;j<n;j++){if(A[j]>A[i])break;if(A[j]<rmin)rmin=A[j];}
+  const prom=A[i]-Math.max(lmin,rmin);
+  if(prom>=S.peakThr)peaks.push({x:x[i],T:T[i],dA:prom,fw:fwhm(A,x,i,lmin,rmin),manual:false});
+ }
+ peaks.sort((a,b)=>b.x-a.x);
+ S.auto=peaks;S.manual=[];mergePeaks();
+}
+function mergePeaks(){
+ S.peaks=[...S.auto,...S.manual.map(p=>({...p,manual:true}))].sort((a,b)=>b.x-a.x);
+ renderPeaks();
+}
+/* 波数→画面xの二分探索 */
+function nearestIdx(wx){
+ const X=S.orig.x;let lo=0,hi=X.length-1;
+ while(hi-lo>1){const m=(lo+hi)>>1;if(X[m]>wx)lo=m;else hi=m;}
+ return Math.abs(X[lo]-wx)<Math.abs(X[hi]-wx)?lo:hi;
+}
+/* ===== 描画(白地に黒・選択中の操作のみ色) ===== */
+const cv=$('cv'),ctx=cv.getContext('2d');
+let W=0,H=0;const M={l:52,r:14,t:40,b:30};
+function fitCanvas(){const w=$('plotwrap').clientWidth,h=Math.min(460,Math.max(320,innerHeight*0.42)),dpr=devicePixelRatio||1;
+ cv.width=w*dpr;cv.height=h*dpr;cv.style.height=h+'px';ctx.setTransform(dpr,0,0,dpr,0,0);W=w;H=h;}
+const VIEW=()=>({l:M.l,t:M.t,w:W-M.l-M.r,h:H-M.t-M.b,x:S.view.x,y:S.view.y,cw:W,ch:H});
+const mkPix=view=>({
+ xPix:wx=>view.l+(view.x[0]-wx)/(view.x[0]-view.x[1])*view.w,
+ xInv:px=>view.x[0]-(px-view.l)/view.w*(view.x[0]-view.x[1]),
+ yPix:v=>view.t+view.h-(v-view.y[0])/(view.y[1]-view.y[0])*view.h});
+function niceStep(span,target){const raw=span/target,mag=Math.pow(10,Math.floor(Math.log10(raw)));
+ for(const m of[1,2,5,10])if(mag*m>=raw*0.7)return mag*m;return mag*10;}
+function drawSpectrum(c,view,opts){
+ // view:{l,t,w,h,x:[高,低],y:[lo,hi],cw,ch} opts:{bands,peaks,marks,bandLabels,selLine,axisFs}
+ const fsA=opts.axisFs||11;
+ const P=mkPix(view),xa=view.x[0],xb=view.x[1];
+ c.fillStyle='#fff';c.fillRect(0,0,view.cw,view.ch);
+ // 選択中構造の吸収帯(選択順の色)・字母(A,B,…)+振動様式
+ if(opts.bands)S.selStructs.forEach((e,si)=>{
+  const col=catColor(si),tcol=catText(si);
+  for(const b of e[1].bands){
+   if(b.hi<xb||b.lo>xa)continue;
+   const wHi=Math.min(b.hi,xa),wLo=Math.max(b.lo,xb); // 可視域にクランプ(高/低波数端)
+   if(wHi<=wLo)continue;
+   const xL=P.xPix(wHi),xBw=P.xPix(wLo)-xL;
+   c.globalAlpha=.14;c.fillStyle=col;c.fillRect(xL,view.t,xBw,view.h);c.globalAlpha=1;
+   c.strokeStyle=col;c.globalAlpha=.6;
+   c.beginPath();c.moveTo(xL,view.t);c.lineTo(xL,view.t+view.h);c.moveTo(xL+xBw,view.t);c.lineTo(xL+xBw,view.t+view.h);c.stroke();
+   c.globalAlpha=1;
+   if(opts.bandLabels){
+    c.save();
+    c.fillStyle=tcol;c.font='bold 13px Meiryo';c.textAlign='left';c.textBaseline='middle';
+    c.fillText(bandTag(si+1),xL+4,view.t+10); // 字母はバンド左端寄せ
+    // バンド下部に振動様式(伸縮/変角/環振動など)を横書き
+    const mode=b.a.split(/[ 　(]/).filter(s=>/伸縮|変角|振動/.test(s))[0]||b.a;
+    const by=view.t+view.h-18;
+    c.font='11px Meiryo';
+    let cx=xL+xBw/2;
+    const hw=c.measureText(mode).width/2; // テキストが枠外へはみ出さないよう中心をクランプ
+    cx=Math.max(view.l+hw+2,Math.min(cx,view.l+view.w-hw-2));
+    c.lineWidth=4;c.strokeStyle='rgba(255,255,255,.95)';c.textAlign='center';
+    c.strokeText(mode,cx,by);c.fillStyle=tcol;c.fillText(mode,cx,by);
+    c.restore();
+   }
+  }
+ });
+ // 軸・グリッド
+ const sx=niceStep(xa-xb,10),sy=niceStep(view.y[1]-view.y[0],6);
+ c.strokeStyle='#ddd';c.fillStyle='#333';c.font=`${fsA}px Meiryo`;
+ for(let wx=Math.ceil(xb/sx)*sx;wx<=xa;wx+=sx){const px=P.xPix(wx);
+  c.beginPath();c.moveTo(px,view.t);c.lineTo(px,view.t+view.h);c.stroke();
+  c.textAlign='center';c.fillText(wx.toFixed(sx<1?1:0),px,view.t+view.h+fsA*1.25);}
+ for(let vy=Math.ceil(view.y[0]/sy)*sy;vy<=view.y[1];vy+=sy){const py=P.yPix(vy);
+  c.beginPath();c.moveTo(view.l,py);c.lineTo(view.l+view.w,py);c.stroke();
+  c.textAlign='right';c.fillText(vy.toFixed(sy<0.1?2:(sy<1?1:0)),view.l-4,py+fsA*0.35);}
+ c.strokeStyle='#000';c.lineWidth=1.6;c.strokeRect(view.l,view.t,view.w,view.h);
+ c.lineWidth=1;
+ c.textAlign='center';c.fillStyle='#000';c.fillText('波数 (cm⁻¹)',view.l+view.w/2,view.t+view.h+fsA*2.6);
+ c.save();c.translate(view.l-Math.max(26,fsA*3.5),view.t+view.h/2);c.rotate(-Math.PI/2);c.fillText('透過率 (%T)',0,0);c.restore();
+ // スペクトル(黒)
+ c.strokeStyle='#000';c.lineWidth=1.3;c.beginPath();let started=false;
+ for(let i=0;i<S.orig.x.length;i++){
+  const wx=S.orig.x[i];
+  if(wx>xa+5||wx<xb-5){if(started)c.lineTo(P.xPix(wx),P.yPix(S.orig.y[i]));continue;}
+  const px=P.xPix(wx),py=P.yPix(S.orig.y[i]);
+  if(!started){c.moveTo(px,py);started=true;}else c.lineTo(px,py);}
+ c.stroke();c.lineWidth=1;
+ // ピークマーカー(赤・塗りつぶし上三角▲をピークトップ位置に)・報告図では下に番号
+ if(opts.peaks){c.fillStyle='#d02020';
+  for(const p of S.peaks){if(p.x<xb||p.x>xa)continue;
+   const s=opts.marks||4,px=P.xPix(p.x),py=P.yPix(p.T);
+   c.beginPath();c.moveTo(px,py-s*0.85);c.lineTo(px-s,py+s*0.7);c.lineTo(px+s,py+s*0.7);c.closePath();c.fill();}
+  if(opts.peakNums){
+   const nf=Math.max(10,Math.round(fsA*0.45));
+   c.font=`bold ${nf}px Meiryo`;c.textAlign='center';
+   const placed=[]; // 配置済み番号の占有矩形[x1,x2,y1,y2]
+   const hit=(a,b)=>a[0]<b[1]&&b[0]<a[1]&&a[2]<b[3]&&b[2]<a[3];
+   const dyS=Math.round(nf*1.45); // 段高さは文字箱高さ>に取り、上下段が実質別行になるようにする
+   const cands=(()=>{const a=[];for(const dy of [0,-dyS,dyS,-2*dyS,2*dyS])for(const dx of [0,1,-1,2,-2,3,-3,4,-4,5,-5])a.push([dx*nf*0.95,dy]);
+    a.sort((x,y)=>(x[0]**2+x[1]**2*0.6)-(y[0]**2+y[1]**2*0.6));return a;})(); // 密な群は上方多段+横オフセットで回避(上側は空き領域)
+   S.peaks.forEach((p,k)=>{if(p.x<xb||p.x>xa)return;
+    const px=P.xPix(p.x);
+    const n=String(k+1),hw=c.measureText(n).width/2,yb=Math.max(nf+2,nf*1.35);
+    const base=Math.min(P.yPix(p.T)+Math.max(4,nf*0.3)+nf, view.t+view.h-3);
+    let done=false;
+    for(const [dx,dy] of cands){
+     const cx=Math.max(view.l+hw+2,Math.min(px+dx,view.l+view.w-hw-2));
+     const py=Math.max(view.t+yb,Math.min(base+dy,view.t+view.h-3));
+     const box=[cx-hw-1,py-yb+1,cx+hw+1,py+3];
+     if(placed.some(q=>hit(box,q)))continue;
+     placed.push(box);
+     c.lineWidth=3;c.strokeStyle='rgba(255,255,255,.92)';c.strokeText(n,cx,py);
+     c.fillStyle='#b00000';c.fillText(n,cx,py);done=true;break;
+    }
+    if(!done){ // 全候補が埋まる密集体: 最も下段へ(重なっても番号自体は全件表示)
+     const cx=Math.max(view.l+hw+2,Math.min(px,view.l+view.w-hw-2));
+     c.lineWidth=3;c.strokeStyle='rgba(255,255,255,.92)';c.strokeText(n,cx,view.t+view.h-3);
+     c.fillStyle='#b00000';c.fillText(n,cx,view.t+view.h-3);}
+   });
+  }}
+ // 選択ピークの縦線
+ if(opts.selLine&&S.selPk!=null&&S.peaks[S.selPk]){const p=S.peaks[S.selPk];
+  if(p.x>=xb&&p.x<=xa){c.strokeStyle='#e8770a';c.setLineDash([4,3]);
+   c.beginPath();c.moveTo(P.xPix(p.x),view.t);c.lineTo(P.xPix(p.x),view.t+view.h);c.stroke();c.setLineDash([]);}}
+}
+function fitView(){const X=S.orig.x;let lo=Infinity,hi=-Infinity;
+ for(const v of S.orig.y){if(v<lo)lo=v;if(v>hi)hi=v;}
+ const pad=(hi-lo)*.06||.1;
+ S.view={x:[X[0],X[X.length-1]],y:[Math.max(0,lo-pad),hi+pad]};}
+function paint(){
+ fitCanvas();
+ if(!S.orig)return;
+ const live=S.cur>=2&&S.cur<=4;
+ drawSpectrum(ctx,VIEW(),{bands:live,peaks:live,marks:4.5,bandLabels:true,selLine:live});
+}
+/* ===== ピーク表 ===== */
+function renderPeaks(){
+ const tb=$('pkTable').querySelector('tbody');tb.innerHTML='';
+ S.peaks.forEach((p,k)=>{
+  const tr=document.createElement('tr');
+  if(S.selPk===k)tr.className='hl';
+  tr.innerHTML=`<td>${k+1}</td><td>${p.x.toFixed(1)}</td><td>${p.T.toFixed(2)}</td><td>${p.dA!=null?p.dA.toFixed(3):'(手動)'} <span style="color:${p.dA>=0.5?'#b00000':p.dA>=0.1?'#a06000':'#777'}">${strength(p.dA)}</span></td><td>${p.fw!=null?p.fw.toFixed(1):'—'}</td>`;
+  tr.onclick=()=>{S.selPk=k;renderPeaks();paint();};
+  tb.appendChild(tr);});
+ $('status').textContent=`データ${S.orig.x.length}点 / ${S.orig.x[0].toFixed(0)}–${S.orig.x.at(-1).toFixed(0)} cm⁻¹ / ピーク ${S.peaks.length}件`;
+}
+/* ===== フローチャート ===== */
+const FLOW=[
+ {n:1,t:'M1 データ読み込み'},{n:2,t:'M2 ピーク検出'},{n:3,t:'M3 特性吸収帯の確認'},
+ {n:4,t:'M4 図としてエクスポート'},{n:5,t:'M5 データ保存'}];
+function renderFlow(){
+ const box=$('flowNodes');box.innerHTML='';
+ FLOW.forEach((f,k)=>{
+  if(k>0)box.insertAdjacentHTML('beforeend','<div class="arrow">↓</div>');
+  const cur=f.n===S.cur,done=f.n<S.cur&&f.n<=S.maxReached;
+  box.insertAdjacentHTML('beforeend',
+   `<div class="node ${cur?'cur':''} ${done?'done':''}" data-n="${f.n}">`+
+   `<span class="st">${done?'✓':cur?'▶':'○'}</span>${f.t}</div>`);});
+ box.querySelectorAll('.node').forEach(nd=>nd.onclick=()=>{
+  const n=+nd.dataset.n;if(n<=S.maxReached&&n!==S.cur)goStep(n);});
+ $('btnBack').style.display=(S.cur===1)?'none':'';
+ const nb=$('btnNext');
+ nb.style.display=(S.cur===1)?'none':'';
+ nb.disabled=(S.cur>=5);
+}
+/* ===== ステップ ===== */
+function stepHTML(){
+ switch(S.cur){
+  case 1:return `<h3>M1 データ読み込み</h3>
+   <p>JASCO FT-IRのデータ(.jws、または.txt/.csv)を読み込みます。<br>読み込むと自動的にM2へ進みます。解析保存(.json)を選ぶと、前の解析に続きから入れます。</p>
+   <div class="ctlrow"><button id="fileBtn" class="act">分析するファイルを選択</button>
+   <input type="file" id="file" accept=".jws,.txt,.csv,.json" style="display:none"></div>`;
+  case 2:return `<h3>M2 ピーク検出</h3>
+   <p>吸収帯の中央が自動で検出され、赤色の▲で表示されています。検出感度レベルを上げると、小さな吸収も検出されます。強度（ΔAbs）はピーク吸光度からベースライン相当を引いた値で、Strong=0.5以上、Medium=0.1〜0.5、Weak=0.1未満が目安です(同一試料内の比較用)。<br>IRスペクトルの任意の位置をクリックすると、その波数に手動のマークを付けられます。手動マークは再検出で削除されます。</p>
+   <div class="ctlrow">検出感度レベル <input type="range" id="thr" min="1" max="10" step="1" value="${S.sensLvl}"><b id="thrv">Lv.${S.sensLvl}</b>
+   <span style="color:#777">(検出の目安: 強度ΔAbs${S.peakThr.toFixed(2)}以上)</span>
+   <button id="redetect">再検出</button></div>`;
+  case 3:return '';
+  case 4:return `<h3>M4 図としてエクスポート</h3>
+   <p>スペクトル＋サンプル名・測定日時＋ピーク一覧を、A4横1枚のPNGとして保存します(上1/3に横長のスペクトル、下2/3にピーク表。軸タイトル・目盛りは14pt相当、表は8pt相当。スペクトル上の各ピークの下に通し番号を記入し、表の番号と対応します。件数に応じて表は自動で多重列に分岐します)。<br>特性吸収帯の一覧は含まれません(レポートでは自分で書きます)</p>
+   <div class="ctlrow"><button class="act" id="png">PNG形式で保存</button></div>`;
+  case 5:
+   if(S.quit)return `<h3>解析を終了しました</h3>
+    <p>保存した.jsonは、M1の「分析するファイルを選択」でいつでも読み戻せます。</p>
+    <div class="ctlrow"><button id="restart">新しい解析を始める</button></div>`;
+   if(S.done)return `<h3>M5 データ保存</h3>
+    <p>保存しました。</p>
+    <div class="ctlrow"><button class="act" id="again">別のデータを分析する</button>
+    <button id="quit">解析を終了する</button></div>`;
+   return `<h3>M5 データ保存</h3>
+    <p>検出された吸収と選択した構造・メモをJSONとして保存します。<br>保存した.jsonは、M1の「分析するファイルを選択」で読み戻すと、この続きから再開できます。</p>
+    <textarea id="notes" placeholder="試料・推定構造・考察">${S.notes}</textarea>
+    <div class="ctlrow"><button class="act" id="save">解析保存(.json)</button></div>`;
+ }
+ return '';
+}
+function belowHTML(){
+ if(S.cur!==3)return '';
+ return `<h3 style="margin:0 0 4px;font-size:14px;color:var(--o)">M3 特性吸収帯の確認</h3>
+  <p>構造を選ぶと、その構造に帰属される吸収帯が、記号付きでIRスペクトル上に重ね書きされます。</p>
+  <div id="structPick"></div>
+  <div id="selDetail"></div>`;
+}
+const swatch=col=>`<span style="display:inline-block;width:.8em;height:.8em;background:${col};border:1px solid #888;margin-right:4px"></span>`;
+function buildStructPicker(){
+ const pick=$('structPick');pick.innerHTML='';
+ for(const cat of STRUCT_LIB){
+  pick.insertAdjacentHTML('beforeend',`<div class="catlabel">${cat.cat}</div>`);
+  const row=document.createElement('div');row.className='ctlrow';
+  for(const it of cat.items){
+   const idx=S.selStructs.findIndex(e=>e[0]===it.name);
+   const b=document.createElement('button');
+   b.innerHTML=(idx>=0?swatch(catColor(idx))+bandTag(idx+1)+' ':'')+it.name;
+   if(idx>=0)b.className='on';
+   b.onclick=()=>{
+    const i2=S.selStructs.findIndex(e=>e[0]===it.name);
+    if(i2>=0)S.selStructs.splice(i2,1);else S.selStructs.push([it.name,it]);
+    buildStructPicker();paint();};
+   row.appendChild(b);
+  }
+  pick.appendChild(row);
+ }
+ const det=$('selDetail');
+ if(!S.selStructs.length){det.innerHTML='<p style="color:#777">選択中の構造: なし</p>';return;}
+ let h='<h3 style="margin:8px 0 4px;font-size:13px;color:#000">選択した構造の特性吸収帯</h3><table><thead><tr>'+
+  '<th class="l">No.</th><th class="l">構造</th><th class="l">振動様式</th><th>波数域(cm⁻¹)</th><th class="l">強度</th><th class="l">形状</th></tr></thead><tbody>';
+ S.selStructs.forEach(([name,st],i)=>st.bands.forEach((b,bi)=>{
+  h+=`<tr><td class="l">${bi===0?swatch(catColor(i))+bandTag(i+1):''}</td><td class="l">${bi===0?name:''}</td><td class="l">${b.a}</td><td>${b.lo}–${b.hi}</td><td class="l">${b.s}</td><td class="l">${b.w}</td></tr>`;}));
+ det.innerHTML=h+'</tbody></table>';
+}
+function applyStep(){
+ renderFlow();
+ const sp=$('stepPanel'),bp=$('belowPanel');
+ const h=stepHTML();
+ sp.innerHTML=h;sp.style.display=h?'block':'none';
+ bp.innerHTML=belowHTML();bp.style.display=(S.cur===3)?'block':'none';
+ $('pkwrap').style.display=(S.cur>=2&&S.orig)?'block':'none';
+ if(S.orig)renderPeaks();
+ paint();
+ if(S.cur===1){$('fileBtn').onclick=()=>$('file').click();
+  $('file').onchange=e=>{if(e.target.files[0])handleFile(e.target.files[0]);};}
+ if(S.cur===2){
+  $('thr').oninput=e=>{S.sensLvl=+e.target.value;S.peakThr=sensToThr(S.sensLvl);
+  $('thrv').textContent='Lv.'+S.sensLvl;
+  e.target.closest('.ctlrow').querySelector('span').textContent='(検出の目安: 強度ΔAbs'+S.peakThr.toFixed(2)+'以上)';};
+  $('redetect').onclick=()=>{detectPeaks();paint();};}
+ if(S.cur===3){buildStructPicker();}
+ if(S.cur===4){$('png').onclick=exportReport;}
+ if(S.cur===5){
+  if($('save'))$('save').onclick=saveAnalysis;
+  if($('notes'))$('notes').oninput=e=>{S.notes=e.target.value;};
+  if($('again'))$('again').onclick=resetAll;
+  if($('quit'))$('quit').onclick=()=>{S.quit=true;applyStep();};
+  if($('restart'))$('restart').onclick=resetAll;}
+}
+function goStep(n){
+ if(n>=2&&!S.orig){alert('先にM1でデータを読み込んでください');n=1;}
+ S.cur=n;S.maxReached=Math.max(S.maxReached,n);
+ if(n>=2&&!S.peaks.length&&S.orig)detectPeaks();
+ applyStep();
+}
+$('btnNext').onclick=()=>{if(S.cur>=2&&S.cur<5)goStep(S.cur+1);};
+$('btnBack').onclick=()=>{if(S.cur>1)goStep(S.cur-1);};
+/* ===== 読み込み ===== */
+async function handleFile(f){
+ try{
+  if(/\.json$/i.test(f.name)){const j=JSON.parse(await f.text());return restoreAnalysis(j,f.name);}
+  const r=/\.jws$/i.test(f.name)?parseJWS(await f.arrayBuffer()):parseText(await f.text());
+  const arr=Array.from(r.y).map((v,i)=>({x:r.x[i],y:v}));
+  arr.sort((a,b)=>b.x-a.x); // 波数降順に正規化
+  S.fileName=f.name;
+  S.orig={x:Float64Array.from(arr.map(a=>a.x)),y:Float64Array.from(arr.map(a=>a.y)),meta:r.meta||{}};
+  S.peaks=[];S.auto=[];S.manual=[];S.selPk=null;fitView();
+  const m=S.orig.meta;
+  $('fileinfo').textContent=[baseName(f.name),m.measDate?('測定: '+m.measDate):'',m.instrument?('['+m.instrument+']'):''].filter(Boolean).join('  ');
+  goStep(2);
+ }catch(e){alert('読み込み失敗: '+e.message);}
+}
+document.addEventListener('dragover',e=>{e.preventDefault();});
+document.addEventListener('drop',e=>{e.preventDefault();
+ if(e.dataTransfer.files[0])handleFile(e.dataTransfer.files[0]);});
+/* ===== M4: 図としてエクスポート(A4横1枚=150dpi。上1/3に横長スペクトル、下2/3にピーク表・多重列) ===== */
+function exportReport(){
+ const cw=1754,ch=1240,pad=36;            // A4横 @150dpi
+ const off=document.createElement('canvas');off.width=cw;off.height=ch;
+ const c=off.getContext('2d');
+ c.fillStyle='#fff';c.fillRect(0,0,cw,ch);
+ // 1) タイトル・測定日時(左上)
+ const m=S.orig.meta||{};
+ c.fillStyle='#000';c.textAlign='left';c.font='bold 18px Meiryo';
+ c.fillText('IRスペクトル: '+baseName(S.fileName),pad,pad+14);
+ c.font='11px Meiryo';c.fillStyle='#333';
+ const meta=[['測定日時: '+(m.measDate||'不明')],m.instrument?['装置: '+m.instrument]:[],
+  [`データ ${S.orig.x.length}点 / ${S.orig.x[0].toFixed(0)}–${S.orig.x.at(-1).toFixed(0)} cm⁻¹`]];
+ let my=pad+34;
+ for(const line of meta){c.fillText(line.join('　'),pad,my);my+=16;}
+ /* 印刷pt→px(150dpi=pt*150/72): 軸=14pt=29px、表=8pt=17px */
+ const AXIS_PT=Math.round(14*150/72), TBL_PT=Math.round(8*150/72);
+ // 2) スペクトル(上1/3・横長)
+ const specTop=pad+70, specH=Math.round(ch/3)-specTop-90;
+ const view={l:150,t:specTop,w:cw-150-pad-30,h:specH,x:S.view.x,y:S.view.y,cw,ch};
+ drawSpectrum(c,view,{bands:true,peaks:true,marks:6,bandLabels:true,selLine:false,axisFs:AXIS_PT,peakNums:true});
+ // 3) ピーク一覧(下2/3・高さに応じて多重列)
+ const ty=Math.round(ch/3)+20, availH=ch-ty-60-56;
+ let ncol=Math.min(3,Math.max(1,Math.ceil(S.peaks.length*26/availH)));
+ if(S.peaks.length>9)ncol=Math.max(2,ncol);
+ const rowsPer=Math.ceil(S.peaks.length/ncol);
+ const rowH=Math.max(20,Math.min(30,availH/rowsPer));
+ const fs=TBL_PT;
+ const colW=(cw-pad*2)/ncol;
+ const HDR=['#','波数 (cm⁻¹)','強度 (%T)','強度（ΔAbs）','半値幅 (cm⁻¹)'];
+ const DW=['00','0000.0','00.00','0.000 Medium','000.0'];
+ const calcRel=g=>{c.font=`bold ${fs}px Meiryo`;const ws=HDR.map(h=>c.measureText(h).width);
+  c.font=`${fs}px Meiryo`;const dws=DW.map(t=>c.measureText(t).width);
+  const rel=[8];for(let i=1;i<5;i++)rel.push(rel[i-1]+Math.max(ws[i-1],dws[i-1])+g);
+  return{rel,need:rel[4]+Math.max(ws[4],dws[4])};};
+ const R=calcRel(Math.round(fs*0.8)), rel=R.rel;
+ c.fillStyle='#000';c.textAlign='left';c.font='bold 16px Meiryo';c.fillText('ピーク一覧',pad,ty+12);
+ if(ncol>1)c.fillText(`(全${S.peaks.length}件・${ncol}列)`,pad+110,ty+12);
+ c.strokeStyle='#999';c.beginPath();c.moveTo(pad,ty+18);c.lineTo(cw-pad,ty+18);c.stroke();
+ for(let ci=0;ci<ncol;ci++){
+  const x0=pad+ci*colW;
+  c.textAlign='left';
+  c.fillStyle='#555';c.font=`bold ${fs}px Meiryo`;
+  HDR.forEach((h,hh)=>c.fillText(h,x0+rel[hh],ty+40));
+  c.fillStyle='#000';c.font=`${fs}px Meiryo`;
+  for(let r=0;r<rowsPer;r++){
+   const k=ci*rowsPer+r;if(k>=S.peaks.length)break;
+   const p=S.peaks[k],y=ty+40+22+r*rowH;
+   c.fillText(String(k+1),x0+rel[0],y);c.fillText(p.x.toFixed(1),x0+rel[1],y);
+   c.fillText(p.T.toFixed(2),x0+rel[2],y);c.fillText(p.dA!=null?p.dA.toFixed(3)+' '+strength(p.dA):'(手動)',x0+rel[3],y);
+   c.fillText(p.fw!=null?p.fw.toFixed(1):'—',x0+rel[4],y);
+  }
+  if(ci<ncol-1){c.strokeStyle='#bbb';c.beginPath();c.moveTo(x0+colW-8,ty+26);c.lineTo(x0+colW-8,ty+48+rowsPer*rowH);c.stroke();}
+ }
+ c.fillStyle='#777';c.font='11px Meiryo';
+ c.fillText('IRスペクトル 簡易解析 v1.3.0',pad,ch-16);
+ const a=document.createElement('a');a.href=off.toDataURL('image/png');
+ a.download=baseName(S.fileName||'spectrum')+'_IR報告図.png';a.click();
+}
+/* ===== 保存・復元 ===== */
+function download(name,content,type){
+ const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([content],{type}));
+ a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);}
+function analysisJSON(){
+ return {format:'irlab-analysis-v1',app:'IRスペクトル 簡易解析',version:'1.3.0',savedAt:new Date().toISOString(),
+  original:S.fileName,notes:S.notes,meta:S.orig.meta,peakThr:S.peakThr,
+  structures:S.selStructs.map(e=>e[0]),
+  spectrum:{x:Array.from(S.orig.x),y:Array.from(S.orig.y),unit:'T'},
+  peaks:S.peaks.map(p=>({x:+p.x.toFixed(2),T:+p.T.toFixed(3),dA:p.dA!=null?+p.dA.toFixed(4):null,
+   fw:p.fw!=null?+p.fw.toFixed(2):null,manual:!!p.manual}))};
+}
+function resetAll(){
+ Object.assign(S,{fileName:'',orig:null,view:null,sensLvl:9,peakThr:0.03,peaks:[],auto:[],manual:[],
+  selStructs:[],selPk:null,notes:'',done:false,quit:false,maxReached:1});
+ $('readout').textContent='——';$('status').textContent='未読込';
+ goStep(1);
+}
+function saveAnalysis(){
+ download(baseName(S.fileName||'spectrum')+'_解析.json',JSON.stringify(analysisJSON()),'application/json');
+ S.done=true;applyStep();
+}
+function findItem(nm){
+ for(const cat of STRUCT_LIB)for(const it of cat.items)if(it.name===nm)return it;
+ return null;
+}
+function restoreAnalysis(j,name){
+ if(!j.spectrum)throw new Error('解析JSONの形式が不正です');
+ const x=Float64Array.from(j.spectrum.x),y=Float64Array.from(j.spectrum.y);
+ S.fileName=name;S.notes=j.notes||'';
+ S.orig={x,y,meta:j.meta||{}};
+ $('fileinfo').textContent=name+(j.original?(' (元: '+baseName(j.original)+')'):'');
+ // structuresは現形式=文字列配列。旧形式{name,cat}も受け付ける
+ S.selStructs=(j.structures||[]).map(s=>{const it=findItem(typeof s==='string'?s:s.name);return it?[it.name,it]:null;}).filter(Boolean);
+ S.auto=[];S.manual=[];
+ (j.peaks||[]).forEach(p=>{
+  const bi=nearestIdx(p.x);
+  (p.manual?S.manual:S.auto).push({x:x[bi],T:y[bi],dA:p.dA??null,fw:p.fw??null});});
+ S.auto.sort((a,b)=>b.x-a.x);
+ mergePeaks();
+ if(j.peakThr){S.peakThr=j.peakThr;S.sensLvl=Math.max(1,Math.min(10,Math.round((0.30-S.peakThr)/0.03)));}
+ fitView();goStep(3);
+}
+/* ===== インタラクション(拡大縮小・読み取り) ===== */
+let drag=null;
+cv.addEventListener('wheel',e=>{if(!S.orig)return;e.preventDefault();
+ const f=e.deltaY>0?1.15:1/1.15;
+ const xc=mkPix(VIEW()).xInv(e.offsetX);
+ S.view.x=[Math.min(xc+(S.view.x[0]-xc)*f,S.orig.x[0]),Math.max(xc+(S.view.x[1]-xc)*f,S.orig.x.at(-1))];
+ paint();},{passive:false});
+cv.addEventListener('pointerdown',e=>{if(S.orig)drag={x0:e.offsetX,xs:S.view.x.slice()};cv.setPointerCapture(e.pointerId);});
+cv.addEventListener('pointermove',e=>{
+ if(!S.orig)return;
+ const wx=mkPix(VIEW()).xInv(e.offsetX),i=nearestIdx(wx);
+ $('readout').textContent=`${S.orig.x[i].toFixed(1)} cm⁻¹  %T=${S.orig.y[i].toFixed(2)}`;
+ if(!drag||!drag.xs)return;
+ const span=drag.xs[0]-drag.xs[1],dwx=-(e.offsetX-drag.x0)/(W-M.l-M.r)*span;
+ let a=drag.xs[0]+dwx,b=drag.xs[1]+dwx;
+ if(a>S.orig.x[0]){b-=a-S.orig.x[0];a=S.orig.x[0];}
+ if(b<S.orig.x.at(-1)){a+=S.orig.x.at(-1)-b;b=S.orig.x.at(-1);}
+ S.view.x=[a,b];paint();});
+cv.addEventListener('pointerup',e=>{
+ if(drag&&Math.abs(e.offsetX-drag.x0)<3&&S.orig){
+  const inPlot=e.offsetX>=M.l&&e.offsetX<=W-M.r&&e.offsetY>=M.t&&e.offsetY<=H-M.b;
+  const wx=mkPix(VIEW()).xInv(e.offsetX);
+  const nearPeak=()=>{let best=null,bd=15;
+   S.peaks.forEach((p,k)=>{const d=Math.abs(p.x-wx);if(d<bd){bd=d;best=k;}});
+   if(best!=null){S.selPk=best;renderPeaks();paint();}};
+  if(inPlot&&S.cur===2){
+   // M2: ピーク近傍クリック=選択、それ以外=手動マーキング
+   const before=S.selPk;
+   nearPeak();
+   if(S.selPk===before){
+    const i=nearestIdx(wx);
+    S.manual.push({x:S.orig.x[i],T:S.orig.y[i],dA:null,fw:null});
+    mergePeaks();paint();
+   }
+  }else if(S.peaks.length)nearPeak();
+ }
+ drag=null;});
+cv.addEventListener('dblclick',()=>{fitView();paint();});
+/* ===== 起動 ===== */
+addEventListener('resize',()=>{fitCanvas();paint();});
+fitCanvas();applyStep();
+/* テストフック(browser_exec用。UIには現れない) */
+window.IRLab={loadText(t){handleFile(new File([t],'sample.txt'));},
+ loadB64(name,b64){const bin=atob(b64),u8=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u8[i]=bin.charCodeAt(i);handleFile(new File([u8],name));},
+ saveJSON(){return JSON.stringify(analysisJSON());},
+ restoreJSON(t){restoreAnalysis(JSON.parse(t),'test.json');},
+ exportPNG(){exportReport();},
+ state(){return{n:S.orig?S.orig.x.length:0,npk:S.peaks.length,cur:S.cur,ver:'1.3.0',
+  meta:S.orig?S.orig.meta:null,
+  struct:S.selStructs.map(e=>e[0]),
+  peaks:S.peaks.slice(0,8).map(p=>({x:+p.x.toFixed(1),fw:p.fw!=null?+p.fw.toFixed(1):null}))};}};
+</script>
+</body>
+</html>

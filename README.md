@@ -1,5 +1,7 @@
 # IRスペクトル 簡易解析 (IR Spectrum Lab)
 
+[日本語](README.md) | [English](README.en.md)
+
 学生向けの赤外吸収(IR)スペクトル解析アプリです。JASCO FT-IRの `.jws` ファイルをブラウザで読み込み、ピーク自動検出・一覧化・A4横1枚のレポート用PNG出力までをオフラインで行います。
 
 - 構成: 単一HTMLファイル(HTML + CSS + JavaScriptを1ファイルに同梱)

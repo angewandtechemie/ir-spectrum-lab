@@ -1,4 +1,4 @@
-# IR Spectrum Lab (赤外スペクトル簡易解析)
+# IR Spectrum Lab
 
 [日本語](README.md) | [English](README.en.md)
 
